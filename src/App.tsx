@@ -62,9 +62,47 @@ if (localStorage.getItem('digiajo_data_version') !== DATA_VERSION) {
   // clearSeedData()
   localStorage.setItem('digiajo_data_version', DATA_VERSION)
 }
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; errorMessage: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props)
+    this.state = { hasError: false, errorMessage: '' }
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, errorMessage: error?.message || 'Unexpected application error' }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="flex min-h-screen flex-col items-center justify-center bg-[#f6f8f6] p-6 text-center">
+          <div className="max-w-md rounded-2xl border border-gray-200 bg-white p-8 shadow-sm">
+            <h2 className="font-display text-xl font-bold text-gray-900">Unable to load this page</h2>
+            <p className="mt-2 text-sm text-gray-500">
+              A temporary display error occurred. Reloading the page usually resolves it immediately.
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="mt-5 rounded-xl bg-brand px-5 py-2.5 text-sm font-bold text-white hover:bg-brand-dark transition"
+            >
+              Reload Page
+            </button>
+          </div>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
+
 export function App() {
   return (
-    <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <AppErrorBoundary>
+      <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <Routes>
         <Route element={<Layout />}>
           <Route path="/" element={<Home />} />
@@ -109,5 +147,6 @@ export function App() {
         <Route path="*" element={<NotFound />} />
       </Routes>
     </BrowserRouter>
+    </AppErrorBoundary>
   )
 }

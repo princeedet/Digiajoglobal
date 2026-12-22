@@ -64,10 +64,10 @@ export function MemberDashboard() {
   const [payoutSuccessMsg, setPayoutSuccessMsg] = useState('')
   const [payoutErrorMsg, setPayoutErrorMsg] = useState('')
 
-  const userName = user ? user.name.split(' ')[0] : 'Member'
-  const plan = user ? user.plan : 'Double Up'
-  const savedAmount = user ? user.saved : 0
-  const weeksCompleted = user ? user.weeks : 0
+  const userName = (user?.name || 'Member').split(' ')[0]
+  const plan = user?.plan || 'Double Up'
+  const savedAmount = Number(user?.saved || 0)
+  const weeksCompleted = Number(user?.weeks || 0)
   const nextDueDate = (user as any)?.nextDueDate || 'Saturday, 18 Jul'
   const showSecurityAlert = user ? user.needsSecurityUpdate : false
 

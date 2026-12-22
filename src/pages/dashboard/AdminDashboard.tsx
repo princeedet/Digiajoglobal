@@ -124,12 +124,24 @@ function StaffDashboard() {
 
 export function AdminDashboard() {
   const currentUser = getCurrentUser()
-  if (currentUser?.adminRole === 'support') return <StaffDashboard />
-
-  const { payments, stats, recentPayments, approvePayment, rejectPayment, refreshData, isLoading } = useDashboard() as any
+  const { payments = [], stats, recentPayments = [], approvePayment, rejectPayment, refreshData, isLoading } = useDashboard() as any
   const [refreshing, setRefreshing] = useState(false)
   const [latestPaymentsPage, setLatestPaymentsPage] = useState(1)
   const itemsPerPage = 5
+
+  const pendingPayments = React.useMemo(() => {
+    const pool = [...(payments || []), ...(recentPayments || [])]
+    const seen = new Set<string>()
+    return pool.filter((p: any) => {
+      if (!p || p.status !== 'pending') return false
+      const key = p.reference || p.id
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+  }, [payments, recentPayments])
+
+  if (currentUser?.adminRole === 'support') return <StaffDashboard />
 
   const handleRefresh = async () => {
     setRefreshing(true)
@@ -146,18 +158,6 @@ export function AdminDashboard() {
       </div>
     )
   }
-
-  const pendingPayments = React.useMemo(() => {
-    const pool = [...payments, ...recentPayments]
-    const seen = new Set<string>()
-    return pool.filter((p: any) => {
-      if (p.status !== 'pending') return false
-      const key = p.reference || p.id
-      if (seen.has(key)) return false
-      seen.add(key)
-      return true
-    })
-  }, [payments, recentPayments])
 
   const totalLatestPages = Math.ceil(recentPayments.length / itemsPerPage) || 1
   const paginatedRecentPayments = React.useMemo(() => {

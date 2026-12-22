@@ -153,9 +153,18 @@ try {
         $startTimestamp = strtotime($startDateStr) ?: time();
         $secondsDiff = max(0, time() - $startTimestamp);
         $weeksElapsed = max(1, min(50, (int)ceil($secondsDiff / (7 * 86400))));
-        $missedWeeks = max(0, $weeksElapsed - $weeks);
+        $rawMissedWeeks = max(0, $weeksElapsed - $weeks);
 
-        // Auto-suspend if missed 4 weeks
+        $resolvedFines = 0;
+        try {
+            $rfStmt = $db->prepare("SELECT COUNT(*) FROM fines WHERE (user_id = ? OR (member_id IS NOT NULL AND member_id != '' AND member_id = ?)) AND status IN ('paid', 'waived')");
+            $rfStmt->execute([$user['id'], $officialMemberId]);
+            $resolvedFines = (int)$rfStmt->fetchColumn();
+        } catch (Exception $e) {}
+
+        $missedWeeks = max(0, $rawMissedWeeks - $resolvedFines);
+
+        // Auto-suspend if missed 4 unresolved weeks
         if ($missedWeeks >= 4 && $user['status'] !== 'suspended' && $user['status'] !== 'pending_verification') {
             try {
                 $db->prepare("UPDATE users SET status = 'suspended' WHERE id = ?")->execute([$user['id']]);

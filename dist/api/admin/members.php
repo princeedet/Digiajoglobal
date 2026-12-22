@@ -230,9 +230,18 @@ try {
                 $missed = max(0, $elapsed - $m['weeks']);
             }
 
-            $m['missed_weeks'] = $missed;
+            // Subtract paid/waived fines so waived or paid missed weeks don't re-suspend the member
+            $resolvedFines = 0;
+            try {
+                $rfStmt = $db->prepare("SELECT COUNT(*) FROM fines WHERE (user_id = ? OR (member_id IS NOT NULL AND member_id != '' AND member_id = ?)) AND status IN ('paid', 'waived')");
+                $rfStmt->execute([$m['user_id'], $m['id']]);
+                $resolvedFines = (int)$rfStmt->fetchColumn();
+            } catch (Exception $e) {}
 
-            if ($missed >= 4 && $m['status'] === 'active') {
+            $effectiveMissed = max(0, $missed - $resolvedFines);
+            $m['missed_weeks'] = $effectiveMissed;
+
+            if ($effectiveMissed >= 4 && $m['status'] === 'active') {
                 $m['status'] = 'suspended';
                 try {
                     $cleanId = preg_replace('/\D/', '', $m['id']);

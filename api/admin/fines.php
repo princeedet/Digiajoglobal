@@ -10,12 +10,12 @@ header('Content-Type: application/json');
 $method = $_SERVER['REQUEST_METHOD'];
 
 try {
-    // Ensure fines table exists
+    // Ensure fines table exists and has all required columns
     $db->exec("
         CREATE TABLE IF NOT EXISTS fines (
             id INT AUTO_INCREMENT PRIMARY KEY,
-            user_id INT NOT NULL,
-            member_id VARCHAR(50) NOT NULL,
+            user_id INT NOT NULL DEFAULT 0,
+            member_id VARCHAR(50) NOT NULL DEFAULT '',
             amount DECIMAL(10,2) NOT NULL DEFAULT 500.00,
             week_number INT NULL,
             missed_period VARCHAR(100) NULL,
@@ -28,6 +28,55 @@ try {
         )
     ");
 
+    // Auto-migrate older fines table schemas missing columns or AUTO_INCREMENT
+    $existingCols = [];
+    try {
+        $colStmt = $db->query("SHOW COLUMNS FROM fines");
+        while ($col = $colStmt->fetch(PDO::FETCH_ASSOC)) {
+            $existingCols[strtolower($col['Field'])] = $col;
+        }
+    } catch (Exception $e) {}
+
+    $requiredCols = [
+        'user_id'       => "INT NOT NULL DEFAULT 0",
+        'member_id'     => "VARCHAR(50) NOT NULL DEFAULT ''",
+        'amount'        => "DECIMAL(10,2) NOT NULL DEFAULT 500.00",
+        'week_number'   => "INT NULL",
+        'missed_period' => "VARCHAR(100) NULL",
+        'reason'        => "VARCHAR(255) NULL",
+        'status'        => "VARCHAR(20) DEFAULT 'unpaid'",
+        'created_at'    => "TIMESTAMP DEFAULT CURRENT_TIMESTAMP",
+        'updated_at'    => "TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP",
+    ];
+    foreach ($requiredCols as $colName => $colDef) {
+        if (!isset($existingCols[$colName])) {
+            try {
+                $db->exec("ALTER TABLE fines ADD COLUMN {$colName} {$colDef}");
+            } catch (Exception $e) {}
+        }
+    }
+
+    // Ensure id has unique sequential values and AUTO_INCREMENT PRIMARY KEY
+    try {
+        $zeroFines = (int)$db->query("SELECT COUNT(*) FROM fines WHERE id <= 0")->fetchColumn();
+        if ($zeroFines > 0) {
+            $maxId = (int)$db->query("SELECT COALESCE(MAX(id), 0) FROM fines WHERE id > 0")->fetchColumn();
+            $badRows = $db->query("SELECT member_id, amount, created_at FROM fines WHERE id <= 0")->fetchAll(PDO::FETCH_ASSOC);
+            foreach ($badRows as $br) {
+                $maxId++;
+                $db->prepare("UPDATE fines SET id = ? WHERE id <= 0 AND member_id = ? AND amount = ? LIMIT 1")
+                   ->execute([$maxId, $br['member_id'], $br['amount']]);
+            }
+        }
+        $pkCheck = $db->query("SHOW KEYS FROM fines WHERE Key_name = 'PRIMARY'")->fetch();
+        if (!$pkCheck) {
+            $db->exec("ALTER TABLE fines ADD PRIMARY KEY (id)");
+        }
+        if (isset($existingCols['id']) && stripos($existingCols['id']['Extra'] ?? '', 'auto_increment') === false) {
+            $db->exec("ALTER TABLE fines MODIFY id INT NOT NULL AUTO_INCREMENT");
+        }
+    } catch (Exception $e) {}
+
     // ── GET: Calculate missed weeks & fetch existing fines ──────────────────────
     if ($method === 'GET') {
         $memberId = trim($_GET['member_id'] ?? $_GET['id'] ?? '');
@@ -39,8 +88,9 @@ try {
         }
 
         // Fetch user
+        $cleanId = is_numeric($memberId) ? (int)$memberId : (int)preg_replace('/\D/', '', $memberId);
         $uStmt = $db->prepare("
-            SELECT u.id, u.member_id, u.name, u.email, u.phone, u.created_at, u.plan_type,
+            SELECT u.id, u.member_id, u.name, u.email, u.phone, u.created_at, u.plan_type, u.status,
                    COALESCE((
                        SELECT SUM(p.amount) FROM payments p 
                        WHERE ((p.user_id = u.id) OR (p.member_id IS NOT NULL AND p.member_id != '' AND p.member_id = u.member_id))
@@ -78,7 +128,7 @@ try {
             WHERE u.member_id = ? OR u.id = ?
             LIMIT 1
         ");
-        $uStmt->execute([$memberId, $memberId]);
+        $uStmt->execute([$memberId, $cleanId > 0 ? $cleanId : -1]);
         $user = $uStmt->fetch(PDO::FETCH_ASSOC);
 
         if (!$user) {
@@ -95,7 +145,7 @@ try {
 
         // Fetch user active hands & weekly rate for 100% default penalty calculation
         $payHandsStmt = $db->prepare("
-            SELECT MAX(COALESCE(NULLIF(hands, 0), ROUND(amount / 1300), 1)) as max_hands
+            SELECT MAX(COALESCE(NULLIF(hands, 0), ROUND(amount / (1300 * COALESCE(NULLIF(weeks_covered, 0), 1))), 1)) as max_hands
             FROM payments
             WHERE ((user_id = ?) OR (member_id IS NOT NULL AND member_id != '' AND member_id = ?)) 
               AND status IN ('approved', 'confirmed', 'success')
@@ -153,22 +203,30 @@ try {
         $fStmt->execute([$userId, $actualMemberId]);
         $fines = $fStmt->fetchAll(PDO::FETCH_ASSOC);
 
+        $resolvedFinesCount = 0;
         foreach ($fines as &$f) {
+            $f['id'] = (int)$f['id'];
             $f['amount'] = (float)$f['amount'];
             $f['week_number'] = $f['week_number'] ? (int)$f['week_number'] : null;
+            if (in_array(strtolower((string)$f['status']), ['paid', 'waived'], true)) {
+                $resolvedFinesCount++;
+            }
         }
         unset($f);
 
-        $isSuspensionEligible = ($missedWeeksCount >= 4);
+        $effectiveMissedWeeks = max(0, $missedWeeksCount - $resolvedFinesCount);
+        $isSuspensionEligible = ($effectiveMissedWeeks >= 4);
 
         echo json_encode([
             'success'            => true,
             'user'               => [
                 'id'                 => $actualMemberId,
                 'name'               => $user['name'],
+                'status'             => $user['status'] ?? 'active',
                 'weeksCompleted'     => $weeksCompleted,
                 'weeksElapsed'       => $weeksElapsed,
-                'missedWeeks'        => $missedWeeksCount,
+                'missedWeeks'        => $effectiveMissedWeeks,
+                'rawMissedWeeks'     => $missedWeeksCount,
                 'activeHands'        => $activeHands,
                 'weeklyRate'         => $weeklyRate,
                 'defaultFineAmount'  => $defaultFineAmount,
@@ -255,12 +313,70 @@ try {
                 exit;
             }
 
+            $findStmt = $db->prepare("SELECT id, user_id, member_id, amount, missed_period, status FROM fines WHERE id = ? LIMIT 1");
+            $findStmt->execute([$fineId]);
+            $fineRow = $findStmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!$fineRow) {
+                http_response_code(404);
+                echo json_encode(['success' => false, 'error' => 'Fine record not found in database']);
+                exit;
+            }
+
             $stmt = $db->prepare("UPDATE fines SET status = ? WHERE id = ?");
             $stmt->execute([$newStatus, $fineId]);
 
+            // Check if member should be reactivated when fines are paid/waived
+            $targetUserId = (int)($fineRow['user_id'] ?? 0);
+            $targetMemberId = trim($fineRow['member_id'] ?? '');
+            $reactivated = false;
+            $currentUserStatus = null;
+
+            if ($targetUserId > 0 || $targetMemberId !== '') {
+                $uCheck = $db->prepare("SELECT id, member_id, status FROM users WHERE id = ? OR member_id = ? LIMIT 1");
+                $uCheck->execute([$targetUserId, $targetMemberId]);
+                $uRow = $uCheck->fetch(PDO::FETCH_ASSOC);
+
+                if ($uRow) {
+                    $uid = (int)$uRow['id'];
+                    $mid = $uRow['member_id'] ?: "DA-{$uid}";
+                    $currentUserStatus = $uRow['status'];
+
+                    $unpaidStmt = $db->prepare("SELECT COUNT(*) FROM fines WHERE (user_id = ? OR member_id = ?) AND status = 'unpaid'");
+                    $unpaidStmt->execute([$uid, $mid]);
+                    $remainingUnpaid = (int)$unpaidStmt->fetchColumn();
+
+                    if ($remainingUnpaid === 0 && $currentUserStatus === 'suspended') {
+                        $db->prepare("UPDATE users SET status = 'active' WHERE id = ?")->execute([$uid]);
+                        $currentUserStatus = 'active';
+                        $reactivated = true;
+
+                        try {
+                            insert_notification($db, [
+                                'user_id'     => $uid,
+                                'member_id'   => $mid,
+                                'target_user' => $uid,
+                                'audience'    => 'specific_user',
+                                'title'       => 'Account Reactivated',
+                                'body'        => 'Your fine has been settled/waived and your account is now active again.',
+                                'message'     => 'Your fine has been settled/waived and your account is now active again.',
+                                'kind'        => 'success',
+                                'type'        => 'success',
+                                'sent_at'     => date('Y-m-d H:i:s'),
+                            ]);
+                        } catch (Exception $e) {}
+                    }
+                }
+            }
+
             echo json_encode([
-                'success' => true,
-                'message' => "Fine marked as {$newStatus}",
+                'success'     => true,
+                'message'     => $reactivated
+                    ? "Fine marked as {$newStatus} and member account reactivated!"
+                    : "Fine marked as {$newStatus}.",
+                'status'      => $newStatus,
+                'reactivated' => $reactivated,
+                'user_status' => $currentUserStatus,
             ]);
             exit;
         }

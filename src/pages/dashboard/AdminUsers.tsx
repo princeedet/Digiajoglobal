@@ -74,6 +74,7 @@ function FinesAndMissedWeeksModal({
   const [fineAmount, setFineAmount] = useState('500')
   const [fineReason, setFineReason] = useState('Late / Missed Weekly Savings Contribution')
   const [submitting, setSubmitting] = useState(false)
+  const [actionLoadingId, setActionLoadingId] = useState<number | null>(null)
   const [actionError, setActionError] = useState('')
   const [actionSuccess, setActionSuccess] = useState('')
 
@@ -89,6 +90,10 @@ function FinesAndMissedWeeksModal({
           setMissedCount(data.user?.missedWeeks ?? 0)
           setWeeksCompleted(data.user?.weeksCompleted ?? user.weeks ?? 0)
           setWeeksElapsed(data.user?.weeksElapsed ?? 1)
+          if (data.user?.defaultFineAmount) {
+            setFineAmount(String(data.user.defaultFineAmount))
+          }
+          localStorage.removeItem(`digiajo_fines_${user.id}`)
           return
         }
       }
@@ -204,25 +209,27 @@ function FinesAndMissedWeeksModal({
   }
 
   const handleFineAction = async (fineId: number, action: 'waive' | 'pay' | 'delete') => {
+    setActionLoadingId(fineId)
+    setActionError('')
+    setActionSuccess('')
     try {
-      await apiFetch('/api/admin/fines.php', {
+      const res = await apiFetch('/api/admin/fines.php', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, fine_id: fineId }),
       })
-      loadData()
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !data.success) {
+        setActionError(data.error || `Failed to ${action} fine.`)
+        return
+      }
+      setActionSuccess(data.message || `Fine updated successfully.`)
+      await loadData()
       if (onFineUpdated) onFineUpdated()
     } catch {
-      let updated: FineRecord[] = []
-      if (action === 'delete') {
-        updated = fines.filter((f) => f.id !== fineId)
-      } else {
-        const newStatus = action === 'waive' ? 'waived' : 'paid'
-        updated = fines.map((f) => (f.id === fineId ? { ...f, status: newStatus as any } : f))
-      }
-      setFines(updated)
-      localStorage.setItem(`digiajo_fines_${user.id}`, JSON.stringify(updated))
-      if (onFineUpdated) onFineUpdated()
+      setActionError('Network error while updating fine. Please try again.')
+    } finally {
+      setActionLoadingId(null)
     }
   }
 
@@ -455,6 +462,17 @@ function FinesAndMissedWeeksModal({
                 </button>
               </div>
 
+              {actionError && (
+                <div className="rounded-xl bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                  {actionError}
+                </div>
+              )}
+              {actionSuccess && (
+                <div className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700">
+                  {actionSuccess}
+                </div>
+              )}
+
               {fines.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-gray-200 p-8 text-center">
                   <div className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-50 text-emerald-600 mx-auto mb-2">
@@ -498,15 +516,17 @@ function FinesAndMissedWeeksModal({
                           <>
                             <button
                               type="button"
+                              disabled={actionLoadingId === fine.id}
                               onClick={() => handleFineAction(fine.id, 'pay')}
-                              className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700 transition"
+                              className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50 transition"
                             >
-                              Mark Paid
+                              {actionLoadingId === fine.id ? 'Saving...' : 'Mark Paid'}
                             </button>
                             <button
                               type="button"
+                              disabled={actionLoadingId === fine.id}
                               onClick={() => handleFineAction(fine.id, 'waive')}
-                              className="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-gray-600 hover:bg-gray-50 transition"
+                              className="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-gray-600 hover:bg-gray-50 disabled:opacity-50 transition"
                             >
                               Waive
                             </button>
@@ -514,8 +534,9 @@ function FinesAndMissedWeeksModal({
                         )}
                         <button
                           type="button"
+                          disabled={actionLoadingId === fine.id}
                           onClick={() => handleFineAction(fine.id, 'delete')}
-                          className="rounded-lg border border-red-100 p-1.5 text-red-400 hover:bg-red-50 hover:text-red-600 transition"
+                          className="rounded-lg border border-red-100 p-1.5 text-red-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-50 transition"
                           title="Delete fine record"
                         >
                           <Trash2Icon className="h-3.5 w-3.5" />
